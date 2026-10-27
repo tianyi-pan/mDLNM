@@ -1,6 +1,11 @@
 #' Compute stacking weights
 #' @description This function is from loo package: https://github.com/stan-dev/loo/blob/master/R/loo_model_weights.R
 #'
+#' @param lpd_point Matrix of validation log densities, with observations in rows
+#'   and models in columns.
+#' @param optim_method Optimization method passed to \code{stats::constrOptim}.
+#' @param optim_control Control list passed to \code{stats::constrOptim}.
+#' @return A named vector of nonnegative weights summing to one.
 #' @export
 stacking_weights <- function(lpd_point,
                              optim_method = "BFGS",
@@ -39,7 +44,7 @@ stacking_weights <- function(lpd_point,
 
   ui <- rbind(rep(-1, K - 1), diag(K - 1))  # K-1 simplex constraint matrix
   ci <- c(-1, rep(0, K - 1))
-  w <- constrOptim(
+  w <- stats::constrOptim(
     theta = rep(1 / K, K - 1),
     f = negative_log_score_loo,
     grad = gradient,
