@@ -95,7 +95,7 @@ SuperLearner <- function(results, CI = 0.95) {
       weights.loo[i, ] <- fit.weights(y[-i], mu.i, least.squares)$weights
       estimate.loo[i] <- sum(weights.loo[i, ] * delta.loo[i, ])
     }
-    se <- sqrt((n - 1) / n * sum((estimate.loo - mean(estimate.loo))^2))
+    se <- (n - 1) / sqrt(n) * stats::sd(estimate.loo, na.rm = TRUE)
     ci <- stats::setNames(estimate + c(-1, 1) * stats::qnorm((1 + CI) / 2) * se, c("lower", "upper"))
     out[[method]] <- list(weights = fitted$weights, estimate = estimate, se = se, ci = ci,
                           weights.loo = weights.loo, estimate.loo = estimate.loo,

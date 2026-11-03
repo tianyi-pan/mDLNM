@@ -1,6 +1,6 @@
 Package: mDLNM
 Type: Package
-Title: Meta Package for Multiple Exposure Distributed Lag Non-linear Models (DLNM)
+Title: Meta Package for Multiple Exposure Distributed Lag Non-linear Models (DLNMs)
 Version: 0.2.1
 Authors@R: c(
     person(

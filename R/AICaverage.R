@@ -39,7 +39,7 @@ AICaverage <- function(results, CI = 0.95) {
       weights.loo[i, ] <- w / sum(w)
       estimate.loo[i] <- sum(weights.loo[i, ] * delta.loo[i, ])
     }
-    se <- sqrt((n - 1) / n * sum((estimate.loo - mean(estimate.loo))^2))
+    se <- (n - 1) / sqrt(n) * stats::sd(estimate.loo, na.rm = TRUE)
     se.conventional <- sqrt(sum(weights * (variances + (delta - estimate)^2)))
     ci <- stats::setNames(estimate + c(-1, 1) * z * se, c("lower", "upper"))
     ci.conventional <- stats::setNames(estimate + c(-1, 1) * z * se.conventional, c("lower", "upper"))
