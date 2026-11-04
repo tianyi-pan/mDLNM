@@ -16,12 +16,11 @@ histories, on the predictor scale expected by \code{predict()}.}
 and \code{nthreads} (default 1).}
 }
 \value{
-A list containing \code{y}, \code{row.id}, \code{theta},
-  \code{mu.loo}, \code{mu.lto}, \code{delta}, \code{delta.loo},
-  and \code{estimand = "ratio"}.
-  The predictions are conditional
-  means on the response scale. In \code{mu.lto}, row i is the
-  outer deletion and column j is the validation observation; the diagonal is NA.
+A list containing \code{y}, \code{row.id}, \code{theta}, \code{delta},
+\code{data}, \code{package}, and \code{estimand = "ratio"}.
+The portable \code{data} list holds the full-fit derivative and prediction
+quantities needed by \code{SuperLearner()}; it contains no native pointers
+or complete leave-two-out prediction matrix.
 }
 \description{
 Prepare quantities for Super Learner
@@ -36,8 +35,8 @@ Each model keeps its full-data smoothing parameters and dispersion.
   The estimand is the ratio sum(mu_counterfactual) / sum(mu_baseline), using
   point coefficients, not one minus that ratio. The reference data stay fixed
   across deletions. Counterfactual preparation does not sample coefficients.
-  Pairwise calculations require quadratic time and storage in the number of
-  fitted observations. Observations are the deletion units.
+  Cross-validation folds, predictions, and streamed delete-one calculations
+  are handled by \code{SuperLearner()}. Observations are the deletion units.
 }
 \seealso{
 \code{SuperLearner}

@@ -3,106 +3,137 @@
 #' @param results A named list of outputs from \code{SLdata()}, fitted to the same
 #'   observations and evaluated under the same exposure intervention.
 #' @param CI Confidence level, default 0.95.
-#' @seealso \code{SLdata}
+#' @param K Number of cross-validation folds. Default \code{NULL} uses leave-one-out.
+#' @param seed Seed for the shared random folds when \code{K} is supplied, default 123. 
+#' @param nworkers Number of R processes for the delete-one jackknife, default 1.
+#' @param verbose Whether to print progress, default \code{FALSE}.
+#' @return A list with \code{least.squares} and \code{poisson}, each containing
+#'   \code{estimate} and \code{ci}.
 #' @export
-SuperLearner <- function(results, CI = 0.95) {
-  K <- length(results)
-  if(K < 2) stop("At least two models are required.")
-  if(any(vapply(results, function(result) !identical(result$estimand, "ratio"), logical(1)))) {
-    stop("Regenerate results with SLdata() to obtain mortality ratios.")
+SuperLearner <- function(results, CI = 0.95, K = NULL, seed = 123,
+                         nworkers = 1, verbose = FALSE) {
+  M <- length(results)
+  if(any(vapply(results, function(result) is.null(result$data) ||
+                !identical(result$estimand, "ratio"), logical(1)))) {
+    stop("Regenerate results with SLdata() for streaming Super Learner.")
   }
   y <- results[[1]]$y
   n <- length(y)
+  nworkers <- min(nworkers, n)
   model.names <- names(results)
-  if(is.null(model.names)) model.names <- paste0("model", seq_len(K))
+  if(is.null(model.names)) model.names <- paste0("model", seq_len(M))
 
-  mu <- do.call(cbind, lapply(results, "[[", "mu.loo"))
-  delta <- stats::setNames(vapply(results, "[[", numeric(1), "delta"), model.names)
-  delta.loo <- do.call(cbind, lapply(results, "[[", "delta.loo"))
-
-  fit.weights <- function(y, mu, least.squares) {
-    keep <- is.finite(y) & rowSums(!is.finite(mu)) == 0
-    y <- y[keep]
-    mu <- mu[keep, , drop = FALSE]
-    if(!length(y)) stop("No finite validation observations remain.")
-    if(any(y < 0) || any(mu < 0) || any(y > 0 & rowSums(mu) == 0)) {
-      stop("Count outcomes and means must be nonnegative, with a positive candidate mean for each positive outcome.")
-    }
-    positive <- y > 0
-    if(!least.squares && !any(positive)) {
-      totals <- colSums(mu)
-      w <- as.numeric(totals == min(totals))
-      return(list(weights = stats::setNames(w / sum(w), model.names), cv.loss = min(totals)))
-    }
-    # Scale the free weights so extreme deletion means can receive tiny weights.
-    baseline <- which.min(apply(mu, 2, max))
-    model.order <- c(setdiff(seq_len(K), baseline), baseline)
-    mu <- mu[, model.order, drop = FALSE]
-    D <- sweep(mu[, seq_len(K - 1), drop = FALSE], 1, mu[, K], "-")
-    scale <- pmax(1, apply(abs(D), 2, max) / max(1, y, mu[, K]))
-    D <- sweep(D, 2, scale, "/")
-    loss <- function(w) {
-      fitted <- as.vector(mu %*% w)
-      if(least.squares) return(sum((y - fitted)^2))
-      sum(fitted) - sum(y[positive] * log(fitted[positive]))
-    }
-    gradient <- function(a) {
-      w <- a / scale
-      fitted <- as.vector(mu %*% c(w, 1 - sum(w)))
-      if(least.squares) return(as.vector(2 * crossprod(D, fitted - y)))
-      residual <- rep(1, length(y))
-      residual[positive] <- 1 - y[positive] / fitted[positive]
-      as.vector(crossprod(D, residual))
-    }
-    a <- rep(1 / K, K - 1)
-    ui <- rbind(-1 / scale, diag(K - 1))
-    ci <- c(-1, rep(0, K - 1))
-    value <- loss(c(a / scale, 1 - sum(a / scale)))
-    # Stop before restarting the barrier optimizer on a rounded boundary.
-    for(iter in seq_len(100)) {
-      a <- stats::constrOptim(theta = a,
-                             f = function(a) loss(c(a / scale, 1 - sum(a / scale))),
-                             grad = gradient, ui = ui, ci = ci, mu = 1e-5, method = "BFGS",
-                             control = list(reltol = 1e-12, maxit = 1000),
-                             outer.iterations = 1)$par
-      if(any(ui %*% a - ci <= 0)) break
-      next.value <- loss(c(a / scale, 1 - sum(a / scale)))
-      if(abs(next.value - value) < 1e-10 * (1 + abs(next.value))) break
-      value <- next.value
-    }
-    w <- pmax(c(a / scale, 1 - sum(a / scale)), 0)
-    w <- w / sum(w)
-    cv.loss <- loss(w)
-    # Include exact vertices when a single learner minimizes the loss.
-    vertices <- diag(K)
-    vertex.loss <- apply(vertices, 1, loss)
-    if(min(vertex.loss) < cv.loss) {
-      w <- vertices[which.min(vertex.loss), ]
-      cv.loss <- min(vertex.loss)
-    }
-    return(list(weights = stats::setNames(w[order(model.order)], model.names), cv.loss = cv.loss))
+  fold <- integer(0)
+  if(!is.null(K)) {
+    set.seed(seed)
+    if(K < n) fold <- sample(rep(seq_len(K), length.out = n))
   }
 
+  prepared <- lapply(results, function(result) {
+    if(verbose) cat("Preparing Super Learner CV:", result$package, "\n")
+    utils::getFromNamespace("SLinit", result$package)(result$data, fold)
+  })
+  mu <- do.call(cbind, lapply(prepared, "[[", "mu"))
+  colnames(mu) <- model.names
+  delta <- vapply(prepared, "[[", numeric(1), "delta")
+  methods <- c("least.squares", "poisson")
+  estimate <- vapply(methods, function(method) {
+    sum(SLweights(y, mu, method == "least.squares")$weights * delta)
+  }, numeric(1))
+  state <- list(ptr = lapply(prepared, "[[", "ptr"),
+                delete = lapply(results, function(result) utils::getFromNamespace("SLdelete", result$package)),
+                y = y, model.names = model.names)
+
+  if(nworkers > 1) {
+    # parallel
+    thread.names <- c("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
+                      "VECLIB_MAXIMUM_THREADS", "BLIS_NUM_THREADS")
+    thread.env <- Sys.getenv(thread.names, unset = NA_character_)
+    on.exit({
+      Sys.unsetenv(names(thread.env)[is.na(thread.env)])
+      if(any(!is.na(thread.env))) do.call(Sys.setenv, as.list(thread.env[!is.na(thread.env)]))
+    }, add = TRUE)
+    do.call(Sys.setenv, as.list(stats::setNames(rep("1", length(thread.names)), thread.names)))
+    cl <- parallel::makePSOCKcluster(nworkers)
+    on.exit(parallel::stopCluster(cl), add = TRUE)
+    init.worker <- function(results, fold, cache, libpaths, model.names) {
+      .libPaths(libpaths)
+      loadNamespace("mDLNM")
+      prepared <- lapply(seq_along(results), function(k) {
+        utils::getFromNamespace("SLinit", results[[k]]$package)(results[[k]]$data, fold, cache[[k]])
+      })
+      assign(".mDLNM.SL", list(ptr = lapply(prepared, "[[", "ptr"),
+             delete = lapply(results, function(result) utils::getFromNamespace("SLdelete", result$package)),
+             y = results[[1]]$y, model.names = model.names), envir = .GlobalEnv)
+      NULL
+    }
+    environment(init.worker) <- baseenv()
+    parallel::clusterCall(cl, init.worker, results, fold,
+                          lapply(prepared, "[[", "cache"), .libPaths(), model.names)
+    state <- prepared <- NULL
+  }
+
+  estimate.loo <- matrix(NA_real_, n, 2)
+  batch <- max(100L, 2L * nworkers)
+  for(start in seq.int(1L, n, by = batch)) {
+    index <- seq.int(start, min(start + batch - 1L, n))
+    if(nworkers > 1) {
+      value <- parallel::parLapplyLB(cl, index, SLjackknife)
+    } else {
+      value <- lapply(index, SLjackknife, state = state)
+    }
+    estimate.loo[index, ] <- do.call(rbind, value)
+    if(verbose) cat("Super Learner deletion", tail(index, 1), "/", n, "\n")
+  }
   out <- list()
-  for(method in c("least.squares", "poisson")) {
-    least.squares <- method == "least.squares"
-    fitted <- fit.weights(y, mu, least.squares)
-    estimate <- sum(fitted$weights * delta)
-    weights.loo <- matrix(NA_real_, n, K, dimnames = list(results[[1]]$row.id, model.names))
-    estimate.loo <- numeric(n)
-    for(i in seq_len(n)) {
-      mu.i <- do.call(cbind, lapply(results, function(result) result$mu.lto[i, -i]))
-      weights.loo[i, ] <- fit.weights(y[-i], mu.i, least.squares)$weights
-      estimate.loo[i] <- sum(weights.loo[i, ] * delta.loo[i, ])
-    }
-    se <- (n - 1) / sqrt(n) * stats::sd(estimate.loo, na.rm = TRUE)
-    ci <- stats::setNames(estimate + c(-1, 1) * stats::qnorm((1 + CI) / 2) * se, c("lower", "upper"))
-    out[[method]] <- list(weights = fitted$weights, estimate = estimate, se = se, ci = ci,
-                          weights.loo = weights.loo, estimate.loo = estimate.loo,
-                          cv.loss = fitted$cv.loss)
+  for(j in seq_along(methods)) {
+    se <- (n - 1) / sqrt(n) * stats::sd(estimate.loo[, j])
+    ci <- stats::setNames(estimate[j] + c(-1, 1) * stats::qnorm((1 + CI) / 2) * se,
+                         c("lower", "upper"))
+    out[[methods[j]]] <- list(estimate = unname(estimate[j]), ci = ci)
   }
-  out$model.estimates <- delta
-  out$estimand <- "ratio"
-  out$theta <- stats::setNames(vapply(results, "[[", numeric(1), "theta"), model.names)
   return(out)
+}
+
+SLjackknife <- function(i, state = NULL) {
+  if(is.null(state)) state <- get(".mDLNM.SL", envir = .GlobalEnv)
+  value <- lapply(seq_along(state$ptr), function(k) state$delete[[k]](state$ptr[[k]], i))
+  mu <- do.call(cbind, lapply(value, "[[", "mu"))
+  colnames(mu) <- state$model.names
+  delta <- vapply(value, "[[", numeric(1), "delta")
+  estimate <- vapply(c(TRUE, FALSE), function(least.squares) {
+    sum(SLweights(state$y[-i], mu, least.squares)$weights * delta)
+  }, numeric(1))
+  estimate
+}
+
+SLweights <- function(y, mu, least.squares) {
+  M <- ncol(mu)
+  model.names <- colnames(mu)
+  keep <- is.finite(y) & rowSums(!is.finite(mu)) == 0
+  y <- y[keep]
+  mu <- mu[keep, , drop = FALSE]
+  positive <- y > 0
+  D <- sweep(mu[, seq_len(M - 1), drop = FALSE], 1, mu[, M], "-")
+  loss <- function(w) {
+    fitted <- as.vector(mu %*% w)
+    if(least.squares) return(sum((y - fitted)^2))
+    sum(fitted) - sum(y[positive] * log(fitted[positive]))
+  }
+  gradient <- function(w) {
+    fitted <- as.vector(mu %*% c(w, 1 - sum(w)))
+    if(least.squares) return(as.vector(2 * crossprod(D, fitted - y)))
+    residual <- rep(1, length(y))
+    residual[positive] <- 1 - y[positive] / fitted[positive]
+    as.vector(crossprod(D, residual))
+  }
+  ui <- rbind(rep(-1, M - 1), diag(M - 1))
+  ci <- c(-1, rep(0, M - 1))
+  w <- stats::constrOptim(theta = rep(1 / M, M - 1),
+                          f = function(w) loss(c(w, 1 - sum(w))),
+                          grad = gradient, ui = ui, ci = ci, mu = 1e-5, method = "BFGS")$par
+  w <- pmax(c(w, 1 - sum(w)), 0)
+  w <- w / sum(w)
+  cv.loss <- loss(w)
+  return(list(weights = stats::setNames(w, model.names), cv.loss = cv.loss))
 }
