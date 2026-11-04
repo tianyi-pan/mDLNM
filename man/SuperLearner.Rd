@@ -49,9 +49,13 @@ profiles for the intervention ratio remain fixed across deletions.
 
 All observations are used as outer delete-one units, regardless of K.
 The variance is (n - 1) / n * sum((estimate.loo - mean(estimate.loo))^2).
-A normal interval is centered on the full-data combined estimate. Nonfinite
-prediction rows and their outcomes are omitted together, using the same
-rows for both losses. A failed or nonfinite outer estimate stops the calculation.
+A normal interval is centered on the full-data combined estimate. Rows with
+nonfinite outcomes are omitted. In each full-data or jackknife weight fit,
+a model receives zero weight if any validation prediction is nonfinite or
+exceeds 100 times the largest outcome used in that fit. Other models retain
+all those observations and start with equal weights. If only one model
+remains, it receives weight one; if none remain, the calculation stops.
+Zero-weight models are omitted from the weighted mortality-ratio sum.
 Smoothing and dispersion estimation uncertainty is not propagated. The
 ordinary row jackknife requires appropriate independence and regularity
 assumptions; it is not a block or cluster jackknife.

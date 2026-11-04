@@ -16,7 +16,6 @@ Description: A meta-package that supports: (1) Single-index adaptive cumulative 
 License: GPL (>= 3)
 Encoding: UTF-8
 Roxygen: list(markdown = TRUE)
-RoxygenNote: 7.3.2
 LazyData: true
 Imports:
     matrixStats,
@@ -32,3 +31,4 @@ Remotes:
     tianyi-pan/aceDLNMadditive,
     tianyi-pan/SIdrfDLNM,
     tianyi-pan/drfDLNMadditive
+Config/roxygen2/version: 8.1.1
