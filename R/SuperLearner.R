@@ -6,108 +6,68 @@
 #' @param K Number of cross-validation folds. Default \code{10} uses 10-fold cross-validation. 
 #'   \code{K = NULL} uses leave-one-out cross-validation.
 #' @param seed Seed for the shared random folds when \code{K} is supplied, default 123. 
-#' @param nworkers Number of R processes for the delete-one jackknife, default 1.
+#' @param nthreads Number of OpenMP threads for Super Learner preparation and
+#'   K-fold prediction, default 1.
 #' @param verbose Whether to print progress, default \code{FALSE}.
 #' @return A list with \code{least.squares} and \code{poisson}, each containing
-#'   \code{estimate} and \code{ci}.
+#'   \code{estimate}, \code{ci}, and the named full-data SL \code{weights}.
 #' @export
 SuperLearner <- function(results, CI = 0.95, K = 10, seed = 123,
-                         nworkers = 1, verbose = FALSE) {
+                         nthreads = 1, verbose = FALSE) {
   M <- length(results)
-  if(any(vapply(results, function(result) is.null(result$data) ||
-                !identical(result$estimand, "ratio"), logical(1)))) {
-    stop("Regenerate results with SLdata() for streaming Super Learner.")
-  }
   y <- results[[1]]$y
   n <- length(y)
-  nworkers <- min(nworkers, n)
+  nthreads <- min(nthreads, n)
   model.names <- names(results)
   if(is.null(model.names)) model.names <- paste0("model", seq_len(M))
 
   fold <- integer(0)
   if(!is.null(K)) {
     set.seed(seed)
-    if(K < n) fold <- sample(rep(seq_len(K), length.out = n))
+    fold <- sample(rep(seq_len(K), length.out = n))
   }
 
+  prepared <- NULL
+  on.exit({
+    prepared <- NULL
+    gc()
+  }, add = TRUE)
   prepared <- lapply(results, function(result) {
     if(verbose) cat("Preparing Super Learner CV:", result$package, "\n")
-    utils::getFromNamespace("SLinit", result$package)(result$data, fold)
+    utils::getFromNamespace("SLinit", result$package)(result$data, fold, nthreads, verbose)
   })
   mu <- do.call(cbind, lapply(prepared, "[[", "mu"))
   colnames(mu) <- model.names
   delta <- vapply(prepared, "[[", numeric(1), "delta")
   methods <- c("least.squares", "poisson")
-  estimate <- vapply(methods, function(method) {
-    weights <- SLweights(y, mu, method == "least.squares")$weights
-    sum(weights[weights > 0] * delta[weights > 0])
+  weights <- lapply(methods, function(method) SLweights(y, mu, method == "least.squares")$weights)
+  estimate <- vapply(weights, function(w) {
+    sum(w[w > 0] * delta[w > 0])
   }, numeric(1))
-  state <- list(ptr = lapply(prepared, "[[", "ptr"),
-                delete = lapply(results, function(result) utils::getFromNamespace("SLdelete", result$package)),
-                y = y, model.names = model.names)
-
-  if(nworkers > 1) {
-    # parallel
-    thread.names <- c("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
-                      "VECLIB_MAXIMUM_THREADS", "BLIS_NUM_THREADS")
-    thread.env <- Sys.getenv(thread.names, unset = NA_character_)
-    on.exit({
-      Sys.unsetenv(names(thread.env)[is.na(thread.env)])
-      if(any(!is.na(thread.env))) do.call(Sys.setenv, as.list(thread.env[!is.na(thread.env)]))
-    }, add = TRUE)
-    do.call(Sys.setenv, as.list(stats::setNames(rep("1", length(thread.names)), thread.names)))
-    cl <- parallel::makePSOCKcluster(nworkers)
-    on.exit(parallel::stopCluster(cl), add = TRUE)
-    init.worker <- function(results, fold, cache, libpaths, model.names) {
-      .libPaths(libpaths)
-      loadNamespace("mDLNM")
-      prepared <- lapply(seq_along(results), function(k) {
-        utils::getFromNamespace("SLinit", results[[k]]$package)(results[[k]]$data, fold, cache[[k]])
-      })
-      assign(".mDLNM.SL", list(ptr = lapply(prepared, "[[", "ptr"),
-             delete = lapply(results, function(result) utils::getFromNamespace("SLdelete", result$package)),
-             y = results[[1]]$y, model.names = model.names), envir = .GlobalEnv)
-      NULL
-    }
-    environment(init.worker) <- baseenv()
-    parallel::clusterCall(cl, init.worker, results, fold,
-                          lapply(prepared, "[[", "cache"), .libPaths(), model.names)
-    state <- prepared <- NULL
-  }
+  delete <- lapply(results, function(result) utils::getFromNamespace("SLdelete", result$package))
 
   estimate.loo <- matrix(NA_real_, n, 2)
-  batch <- max(100L, 2L * nworkers)
-  for(start in seq.int(1L, n, by = batch)) {
-    index <- seq.int(start, min(start + batch - 1L, n))
-    if(nworkers > 1) {
-      value <- parallel::parLapplyLB(cl, index, SLjackknife)
-    } else {
-      value <- lapply(index, SLjackknife, state = state)
+  for(i in seq_len(n)) {
+    value <- lapply(seq_along(prepared), function(k) delete[[k]](prepared[[k]]$ptr, i, nthreads))
+    mu.i <- do.call(cbind, lapply(value, "[[", "mu"))
+    colnames(mu.i) <- model.names
+    delta.i <- vapply(value, "[[", numeric(1), "delta")
+    estimate.loo[i, ] <- vapply(c(TRUE, FALSE), function(least.squares) {
+      weights <- SLweights(y[-i], mu.i, least.squares)$weights
+      sum(weights[weights > 0] * delta.i[weights > 0])
+    }, numeric(1))
+    if(verbose && (i %% 100 == 0 || i == n)) {
+      cat("Super Learner deletion", i, "/", n, "\n")
     }
-    estimate.loo[index, ] <- do.call(rbind, value)
-    if(verbose) cat("Super Learner deletion", tail(index, 1), "/", n, "\n")
   }
   out <- list()
   for(j in seq_along(methods)) {
     se <- (n - 1) / sqrt(n) * stats::sd(estimate.loo[, j])
     ci <- stats::setNames(estimate[j] + c(-1, 1) * stats::qnorm((1 + CI) / 2) * se,
                          c("lower", "upper"))
-    out[[methods[j]]] <- list(estimate = unname(estimate[j]), ci = ci)
+    out[[methods[j]]] <- list(estimate = unname(estimate[j]), ci = ci, weights = weights[[j]])
   }
   return(out)
-}
-
-SLjackknife <- function(i, state = NULL) {
-  if(is.null(state)) state <- get(".mDLNM.SL", envir = .GlobalEnv)
-  value <- lapply(seq_along(state$ptr), function(k) state$delete[[k]](state$ptr[[k]], i))
-  mu <- do.call(cbind, lapply(value, "[[", "mu"))
-  colnames(mu) <- state$model.names
-  delta <- vapply(value, "[[", numeric(1), "delta")
-  estimate <- vapply(c(TRUE, FALSE), function(least.squares) {
-    weights <- SLweights(state$y[-i], mu, least.squares)$weights
-    sum(weights[weights > 0] * delta[weights > 0])
-  }, numeric(1))
-  estimate
 }
 
 SLweights <- function(y, mu, least.squares) {
