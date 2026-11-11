@@ -9,11 +9,13 @@
 #' @param nthreads Number of OpenMP threads for Super Learner preparation and
 #'   K-fold prediction, default 1.
 #' @param verbose Whether to print progress, default \code{FALSE}.
+#' @param nworkers Alias for \code{nthreads}. 
 #' @return A list with \code{least.squares} and \code{poisson}, each containing
 #'   \code{estimate}, \code{ci}, and the named full-data SL \code{weights}.
 #' @export
 SuperLearner <- function(results, CI = 0.95, K = 10, seed = 123,
-                         nthreads = 1, verbose = FALSE) {
+                         nthreads = 1, verbose = FALSE, nworkers = NULL) {
+  if(!is.null(nworkers)) nthreads <- nworkers
   M <- length(results)
   y <- results[[1]]$y
   n <- length(y)

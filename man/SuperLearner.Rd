@@ -4,84 +4,38 @@
 \alias{SuperLearner}
 \title{Combine DLNMs using Super Learner}
 \usage{
-SuperLearner(results, CI = 0.95, K = 10, seed = 123,
-             nthreads = 1, verbose = FALSE)
+SuperLearner(
+  results,
+  CI = 0.95,
+  K = 10,
+  seed = 123,
+  nthreads = 1,
+  verbose = FALSE,
+  nworkers = NULL
+)
 }
 \arguments{
 \item{results}{A named list of outputs from \code{SLdata()}, fitted to the same
 observations and evaluated under the same exposure intervention.}
+
 \item{CI}{Confidence level, default 0.95.}
+
 \item{K}{Number of cross-validation folds. Default \code{10} uses 10-fold cross-validation.
-\code{NULL} uses leave-one-out.
-An integer from 2 to the number of observations selects approximately balanced
-random folds; one fold per observation is equivalent to leave-one-out.}
-\item{seed}{Seed for the shared random folds when \code{K} is supplied,
-default 123. Ignored for \code{K = NULL}.}
-\item{nthreads}{Number of OpenMP threads for preparation, intervention ratios, and K-fold
-validation predictions, default 1. The thread count is limited to
-the number of observations. Weight optimization runs sequentially in R.}
-\item{verbose}{Whether to print preparation and jackknife progress, default \code{FALSE}.}
+\code{K = NULL} uses leave-one-out cross-validation.}
+
+\item{seed}{Seed for the shared random folds when \code{K} is supplied, default 123.}
+
+\item{nthreads}{Number of OpenMP threads for Super Learner preparation and
+K-fold prediction, default 1.}
+
+\item{verbose}{Whether to print progress, default \code{FALSE}.}
+
+\item{nworkers}{Alias for \code{nthreads}.}
 }
 \value{
 A list with \code{least.squares} and \code{poisson}, each containing
-\code{estimate}, the named interval \code{ci}, and \code{weights}, a vector
-named by candidate model. These are the full-data cross-validation weights
-used for the point estimate. Deletion predictions, jackknife weights, and
-replicate estimates are not returned.
+\code{estimate}, \code{ci}, and the named full-data SL \code{weights}.
 }
 \description{
-Combine DLNMs using Super Learner and a complete delete-one jackknife.
-}
-\details{
-Both losses use the weighted conditional mean, mu = sum(w * mu_k),
-with nonnegative weights summing to one. Least squares minimizes
-sum((y - mu)^2); Poisson minimizes sum(mu - y * log(mu)), omitting the
-factorial constant. Neither weight calculation requires dispersion.
-Each point estimate averages model-specific mortality ratios
-sum(mu_counterfactual) / sum(mu_baseline) using its own weights.
-
-The folds are generated once and shared by all models, both losses, and all
-outer deletions. The same seed and observation order reproduce the folds
-across intervention calls. For outer deletion i, validation fold v uses a
-one-step Newton update deleting the union of fold v and observation i.
-The original fold predictions are reused when i is already in that fold.
-Leave-one-out instead uses leave-two-out validation predictions.
-All updates start from the original full-data coefficients, holding each
-learner's smoothing and dispersion at its fitted values. The reference
-profiles for the intervention ratio remain fixed across deletions.
-
-All observations are used as outer delete-one units, regardless of K.
-The variance is (n - 1) / n * sum((estimate.loo - mean(estimate.loo))^2).
-A normal interval is centered on the full-data combined estimate. Rows with
-nonfinite outcomes are omitted. In each full-data or jackknife weight fit,
-a model receives zero weight if any validation prediction is nonfinite or
-exceeds 100 times the largest outcome used in that fit. Other models retain
-all those observations and start with equal weights. If only one model
-remains, it receives weight one; if none remain, the calculation stops.
-Zero-weight models are omitted from the weighted mortality-ratio sum.
-Smoothing and dispersion estimation uncertainty is not propagated. The
-ordinary row jackknife requires appropriate independence and regularity
-assumptions; it is not a block or cluster jackknife.
-
-When K is supplied, fold-plus-deletion coefficients are stored in C++ and
-predictions are generated for one outer deletion at a time. The coefficient
-cache contains n(K - 1) updates per model. Original fold predictions and
-single-deletion intervention ratios are also retained.
-
-With K = NULL, each model instead stores an n by n leave-two-out prediction
-matrix in C++. Each observation pair is calculated once and supplies both
-validation predictions. Only the current row, excluding the deleted
-observation, is copied to R. The full matrix is never copied to R.
-
-Both methods use shared model inputs and OpenMP, without separate R workers.
-The native caches are released when the combining function exits. The full
-LOO matrices require approximately 8*n^2 bytes per model, in addition to
-model inputs and working memory. Prediction and weight-fitting work can
-still be quadratic in n.
-Previously prepared streaming SL data can be reused; older dense SL data
-must be regenerated with \code{SLdata()}.
-The NCV/Bayesian stacking and AIC averaging workflows are unchanged.
-}
-\seealso{
-\code{SLdata}
+Combine DLNMs using Super Learner
 }
