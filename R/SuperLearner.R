@@ -11,7 +11,11 @@
 #' @param verbose Whether to print progress, default \code{FALSE}.
 #' @param nworkers Alias for \code{nthreads}. 
 #' @return A list with \code{least.squares} and \code{poisson}, each containing
-#'   \code{estimate}, \code{ci}, and the named full-data SL \code{weights}.
+#'   \code{estimate} and \code{ci} for the weighted average of model-specific
+#'   ratios, \code{estimate.mean} and \code{ci.mean}
+#'   for the ratio after combining predicted means, and the named full-data SL
+#'   \code{weights}. Both calculations use the same weights and delete-one
+#'   jackknife, evaluating predictions on all original reference records.
 #' @export
 SuperLearner <- function(results, CI = 0.95, K = 10, seed = 123,
                          nthreads = 1, verbose = FALSE, nworkers = NULL) {
@@ -41,23 +45,38 @@ SuperLearner <- function(results, CI = 0.95, K = 10, seed = 123,
   mu <- do.call(cbind, lapply(prepared, "[[", "mu"))
   colnames(mu) <- model.names
   delta <- vapply(prepared, "[[", numeric(1), "delta")
+  log.total <- vapply(prepared, "[[", numeric(2), "log.total")
   methods <- c("least.squares", "poisson")
   weights <- lapply(methods, function(method) SLweights(y, mu, method == "least.squares")$weights)
   estimate <- vapply(weights, function(w) {
     sum(w[w > 0] * delta[w > 0])
   }, numeric(1))
+  estimate.mean <- vapply(weights, function(w) {
+    total <- sweep(log.total[, w > 0, drop = FALSE], 2, log(w[w > 0]), "+")
+    shift <- apply(total, 1, max)
+    total <- shift + log(rowSums(exp(total - shift)))
+    exp(total[2] - total[1])
+  }, numeric(1))
   delete <- lapply(results, function(result) utils::getFromNamespace("SLdelete", result$package))
 
   estimate.loo <- matrix(NA_real_, n, 2)
+  estimate.mean.loo <- matrix(NA_real_, n, 2)
   for(i in seq_len(n)) {
     value <- lapply(seq_along(prepared), function(k) delete[[k]](prepared[[k]]$ptr, i, nthreads))
     mu.i <- do.call(cbind, lapply(value, "[[", "mu"))
     colnames(mu.i) <- model.names
     delta.i <- vapply(value, "[[", numeric(1), "delta")
-    estimate.loo[i, ] <- vapply(c(TRUE, FALSE), function(least.squares) {
+    log.total.i <- vapply(value, "[[", numeric(2), "log.total")
+    estimate.i <- vapply(c(TRUE, FALSE), function(least.squares) {
       weights <- SLweights(y[-i], mu.i, least.squares)$weights
-      sum(weights[weights > 0] * delta.i[weights > 0])
-    }, numeric(1))
+      keep <- weights > 0
+      total <- sweep(log.total.i[, keep, drop = FALSE], 2, log(weights[keep]), "+")
+      shift <- apply(total, 1, max)
+      total <- shift + log(rowSums(exp(total - shift)))
+      c(sum(weights[keep] * delta.i[keep]), exp(total[2] - total[1]))
+    }, numeric(2))
+    estimate.loo[i, ] <- estimate.i[1, ]
+    estimate.mean.loo[i, ] <- estimate.i[2, ]
     if(verbose && (i %% 100 == 0 || i == n)) {
       cat("Super Learner deletion", i, "/", n, "\n")
     }
@@ -67,7 +86,11 @@ SuperLearner <- function(results, CI = 0.95, K = 10, seed = 123,
     se <- (n - 1) / sqrt(n) * stats::sd(estimate.loo[, j])
     ci <- stats::setNames(estimate[j] + c(-1, 1) * stats::qnorm((1 + CI) / 2) * se,
                          c("lower", "upper"))
-    out[[methods[j]]] <- list(estimate = unname(estimate[j]), ci = ci, weights = weights[[j]])
+    se.mean <- (n - 1) / sqrt(n) * stats::sd(estimate.mean.loo[, j])
+    ci.mean <- stats::setNames(estimate.mean[j] + c(-1, 1) * stats::qnorm((1 + CI) / 2) * se.mean,
+                              c("lower", "upper"))
+    out[[methods[j]]] <- list(estimate = unname(estimate[j]), ci = ci, weights = weights[[j]],
+                              estimate.mean = unname(estimate.mean[j]), ci.mean = ci.mean)
   }
   return(out)
 }

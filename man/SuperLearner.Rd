@@ -34,7 +34,11 @@ K-fold prediction, default 1.}
 }
 \value{
 A list with \code{least.squares} and \code{poisson}, each containing
-\code{estimate}, \code{ci}, and the named full-data SL \code{weights}.
+\code{estimate} and \code{ci} for the weighted average of model-specific
+ratios (the original calculation), \code{estimate.mean} and \code{ci.mean}
+for the ratio after combining predicted means, and the named full-data SL
+\code{weights}. Both calculations use the same weights and delete-one
+jackknife, evaluating predictions on all original reference records.
 }
 \description{
 Combine DLNMs using Super Learner
